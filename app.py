@@ -1,5 +1,6 @@
 import asyncio
 import io
+import os
 import re
 import subprocess
 import sys
@@ -16,21 +17,30 @@ st.set_page_config(
 )
 
 
+def obter_executavel_chromium():
+    """Usa o Chromium nativo do sistema Linux se estiver instalado via packages.txt."""
+    caminhos = ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"]
+    for caminho in caminhos:
+        if os.path.exists(caminho):
+            return caminho
+    return None
+
+
 @st.cache_resource
-def garantir_chromium():
-    """Garante que o binário do Chromium esteja instalado no servidor Linux."""
-    try:
-        subprocess.run(
-            [sys.executable, "-m", "playwright", "install", "chromium"],
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-    except Exception:
-        pass
+def garantir_navegador():
+    if not obter_executavel_chromium():
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "playwright", "install", "chromium"],
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        except Exception:
+            pass
 
 
-garantir_chromium()
+garantir_navegador()
 
 
 def limpar_preco(texto):
@@ -316,20 +326,25 @@ async def executar_buscas(termo_busca, lojas_escolhidas, ofertas_por_loja, barra
     todos_resultados = []
     logs = []
     total_etapas = len(lojas_escolhidas)
+    executavel_sistema = obter_executavel_chromium()
+
+    opcoes_launch = {
+        "headless": True,
+        "args": [
+            "--no-sandbox",
+            "--disable-setuid-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+            "--no-zygote",
+            "--single-process",
+            "--disable-blink-features=AutomationControlled",
+        ],
+    }
+    if executavel_sistema:
+        opcoes_launch["executable_path"] = executavel_sistema
 
     async with async_playwright() as p:
-        # Flags essenciais para evitar falta de memória (/dev/shm) no Streamlit Cloud
-        browser = await p.chromium.launch(
-            headless=True,
-            args=[
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-gpu",
-                "--no-zygote",
-                "--disable-blink-features=AutomationControlled",
-            ],
-        )
+        browser = await p.chromium.launch(**opcoes_launch)
 
         try:
             context = await browser.new_context(
@@ -346,7 +361,6 @@ async def executar_buscas(termo_busca, lojas_escolhidas, ofertas_por_loja, barra
                 "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
             )
 
-            # Bloqueia imagens, vídeos e fontes pesadas para economizar RAM no servidor gratuito
             await context.route(
                 "**/*",
                 lambda route: route.abort()
@@ -357,7 +371,6 @@ async def executar_buscas(termo_busca, lojas_escolhidas, ofertas_por_loja, barra
             for idx, nome_loja in enumerate(lojas_escolhidas):
                 texto_status.info(f"Consultando **{nome_loja}** ({idx + 1}/{total_etapas})...")
                 funcao_busca = mapa_buscadores[nome_loja]
-                # Abre um separador limpo por loja e fecha logo de seguida para libertar memória
                 page = await context.new_page()
                 try:
                     lista_loja = await funcao_busca(page, termo_busca, limite=ofertas_por_loja)
