@@ -1,6 +1,5 @@
 import asyncio
 import io
-import os
 import re
 import subprocess
 import sys
@@ -75,9 +74,9 @@ def montar_resultado(loja, titulo, preco_atual, preco_antigo, link):
 
 
 async def rolar_pagina(page):
-    for _ in range(4):
+    for _ in range(3):
         await page.evaluate("window.scrollBy(0, 800)")
-        await page.wait_for_timeout(600)
+        await page.wait_for_timeout(500)
 
 
 async def extrair_por_links_produto(page, nome_loja, filtro_url, limite=10):
@@ -319,16 +318,24 @@ async def executar_buscas(termo_busca, lojas_escolhidas, ofertas_por_loja, barra
     total_etapas = len(lojas_escolhidas)
 
     async with async_playwright() as p:
+        # Flags essenciais para evitar falta de memória (/dev/shm) no Streamlit Cloud
         browser = await p.chromium.launch(
             headless=True,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+            args=[
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--no-zygote",
+                "--disable-blink-features=AutomationControlled",
+            ],
         )
 
         try:
             context = await browser.new_context(
                 locale="pt-BR",
                 timezone_id="America/Sao_Paulo",
-                viewport={"width": 1366, "height": 768},
+                viewport={"width": 1280, "height": 720},
                 user_agent=(
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -339,11 +346,19 @@ async def executar_buscas(termo_busca, lojas_escolhidas, ofertas_por_loja, barra
                 "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
             )
 
-            page = await context.new_page()
+            # Bloqueia imagens, vídeos e fontes pesadas para economizar RAM no servidor gratuito
+            await context.route(
+                "**/*",
+                lambda route: route.abort()
+                if route.request.resource_type in ["image", "media", "font"]
+                else route.continue_(),
+            )
 
             for idx, nome_loja in enumerate(lojas_escolhidas):
                 texto_status.info(f"Consultando **{nome_loja}** ({idx + 1}/{total_etapas})...")
                 funcao_busca = mapa_buscadores[nome_loja]
+                # Abre um separador limpo por loja e fecha logo de seguida para libertar memória
+                page = await context.new_page()
                 try:
                     lista_loja = await funcao_busca(page, termo_busca, limite=ofertas_por_loja)
                     if lista_loja:
@@ -353,9 +368,11 @@ async def executar_buscas(termo_busca, lojas_escolhidas, ofertas_por_loja, barra
                         logs.append(f"✖ {nome_loja}: nenhuma oferta encontrada")
                 except Exception as e:
                     logs.append(f"✖ {nome_loja}: erro ({type(e).__name__})")
+                finally:
+                    await page.close()
 
                 barra_progresso.progress((idx + 1) / total_etapas)
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(0.8)
         finally:
             await browser.close()
 
@@ -436,7 +453,6 @@ if "df_livros" in st.session_state:
     if df_exibir.empty:
         st.info("Nenhum livro corresponde aos filtros selecionados.")
     else:
-        # Cartões de métricas principais
         menor_linha = df_exibir.iloc[0]
         maior_desc = df_exibir["Desconto (%)"].max()
         preco_medio = df_exibir["Preço Atual (R$)"].mean()
@@ -449,12 +465,10 @@ if "df_livros" in st.session_state:
 
         st.divider()
 
-        # Gráfico comparativo do menor preço encontrado por loja
         st.subheader("📊 Menor Preço Encontrado por Loja (R$)")
         menor_por_loja = df_exibir.groupby("Loja")["Preço Atual (R$)"].min()
         st.bar_chart(menor_por_loja)
 
-        # Tabela interativa com links clicáveis
         st.subheader("📋 Tabela Comparativa")
         st.dataframe(
             df_exibir,
@@ -468,7 +482,6 @@ if "df_livros" in st.session_state:
             },
         )
 
-        # Botão para baixar em Excel
         buffer_excel = io.BytesIO()
         with pd.ExcelWriter(buffer_excel, engine="openpyxl") as writer:
             df_exibir.to_excel(writer, index=False, sheet_name="Preços")
